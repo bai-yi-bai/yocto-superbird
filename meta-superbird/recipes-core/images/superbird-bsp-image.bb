@@ -19,6 +19,8 @@ IMAGE_FEATURES += " \
 IMAGE_INSTALL = " \
     packagegroup-core-boot \
     packagegroup-superbird-runtime \
+    superbird-usb-host-net \
+    usb-role-test \
 "
 
 BAD_RECOMMENDATIONS += "kernel-modules udev-hwdb wpa-supplicant wireless-regdb wireless-regdb-static weston-init"

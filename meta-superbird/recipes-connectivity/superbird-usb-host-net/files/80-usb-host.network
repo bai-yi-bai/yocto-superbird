@@ -1,0 +1,16 @@
+# Host-side USB network adapters (pico-usb-wifi CDC-NCM bridge, USB ethernet
+# dongles). The gadget-side interface is uncm* (see superbird-usb-gadget) and
+# stays out of this match; host-side usbnet interfaces come up as usb* or,
+# under MAC/path naming policies, en*. Plain DHCP client - the pico bridges at
+# L2 onto the real LAN, so a stale static address would only mask failures
+# (lesson carried over from the 4.9-era deskthing-net design notes).
+[Match]
+Name=usb* en* eth*
+
+[Network]
+DHCP=yes
+MulticastDNS=yes
+
+[DHCPv4]
+# LAN-visible name; avahi advertises ssh/http on top of this
+SendHostname=yes

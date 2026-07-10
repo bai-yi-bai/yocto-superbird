@@ -1,0 +1,110 @@
+#!/bin/bash
+# usb-role-test - instrumented manual USB role switching (device <-> host).
+#
+# The board has no ID/CC wiring, so /sys/class/usb_role is the only role
+# authority. Flipping to host drops the CDC-NCM gadget - and with it the SSH
+# session that issued the command - so every run executes inside a transient
+# systemd unit (survives the session) and streams evidence to
+# /var/lib/usb-role-test/<timestamp>/ with sync after every step, so a wedge
+# or power-cycle never eats the evidence.
+#
+#   usb-role-test to-host [--revert N]   switch to host; optionally schedule an
+#                                        automatic runtime switch back to device
+#                                        after N seconds (the no-reboot safety
+#                                        line that restores gadget SSH)
+#   usb-role-test to-device              switch back to the gadget
+#   usb-role-test status                 one-shot state dump to stdout
+#   usb-role-test report                 print the latest run's summary + logs
+set -u
+
+LOGROOT=/var/lib/usb-role-test
+
+role_switch_dir() {
+    # exactly one switch on this board (the g12a glue); glob keeps us honest
+    set -- /sys/class/usb_role/*/
+    [ -d "${1:-/nonexistent}" ] && printf '%s' "$1"
+}
+
+snapshot() { # snapshot <outfile> - full USB/net state, timestamped
+    {
+        echo "=== $(date -u +%Y-%m-%dT%H:%M:%SZ) uptime=$(cut -d' ' -f1 /proc/uptime) ==="
+        d=$(role_switch_dir) && echo "role: $(cat "${d}role" 2>/dev/null)"
+        echo "--- udc ---"
+        for u in /sys/class/udc/*/state; do [ -f "$u" ] && echo "$u: $(cat "$u")"; done
+        echo "--- usb devices ---"
+        lsusb 2>/dev/null || true
+        echo "--- xhci ---"
+        ls /sys/bus/platform/drivers/xhci-hcd/ 2>/dev/null || true
+        echo "--- net ---"
+        ip -brief link 2>/dev/null
+        ip -brief addr 2>/dev/null
+    } >>"$1" 2>&1
+    sync
+}
+
+do_switch() { # do_switch <host|device> <logdir>
+    local target=$1 dir=$2 d
+    d=$(role_switch_dir) || { echo "no usb_role switch in sysfs" | tee -a "$dir/run.log"; sync; exit 1; }
+    snapshot "$dir/pre.txt"
+    # kernel-inclusive journal follow into the log dir until the run unit exits
+    systemd-run --collect --unit "usb-role-capture-$(basename "$dir")" \
+        sh -c "journalctl -f -o short-precise --no-pager > '$dir/journal.log' 2>&1" >/dev/null 2>&1
+    echo "$(date -u +%H:%M:%S) writing '$target' to ${d}role" >>"$dir/run.log"; sync
+    if ! echo "$target" >"${d}role" 2>>"$dir/run.log"; then
+        echo "role write FAILED" >>"$dir/run.log"; sync; exit 1
+    fi
+    # poll: role, xhci, enumeration, netdev - 30s window, 1s cadence
+    for i in $(seq 1 30); do
+        {
+            echo "--- poll $i ---"
+            echo "role: $(cat "${d}role")"
+            ip -brief link | grep -vE '^(lo|uncm)' || true
+        } >>"$dir/run.log"
+        sync
+        sleep 1
+    done
+    snapshot "$dir/post.txt"
+    systemctl stop "usb-role-capture-$(basename "$dir")" >/dev/null 2>&1
+    echo "run complete" >>"$dir/run.log"; sync
+}
+
+case "${1:-}" in
+to-host|to-device)
+    cmd=$1; shift
+    revert=0
+    [ "${1:-}" = "--revert" ] && revert=${2:?--revert needs seconds}
+    ts=$(date -u +%Y%m%d-%H%M%S)-${cmd}
+    dir="$LOGROOT/$ts"
+    mkdir -p "$dir"
+    target=${cmd#to-}
+    if [ "$revert" -gt 0 ]; then
+        # schedule the runtime switch back BEFORE switching away - the safety
+        # line does not depend on anything that happens after the role write
+        systemd-run --collect --unit "usb-role-revert-$ts" --on-active="${revert}s" \
+            /usr/bin/usb-role-test "to-$( [ "$target" = host ] && echo device || echo host )" >/dev/null 2>&1
+        echo "revert to $( [ "$target" = host ] && echo device || echo host ) scheduled in ${revert}s" | tee "$dir/run.log"
+    fi
+    # detach the actual run from this (soon to die) session
+    systemd-run --collect --unit "usb-role-run-$ts" \
+        /usr/bin/usb-role-test _run "$target" "$dir" >/dev/null 2>&1
+    echo "switching to $target; logs: $dir (expect this session to drop if it rides the gadget)"
+    ;;
+_run)
+    do_switch "$2" "$3"
+    ;;
+status)
+    snapshot /dev/stdout
+    ;;
+report)
+    last=$(ls -1d "$LOGROOT"/*/ 2>/dev/null | tail -1)
+    [ -n "${last:-}" ] || { echo "no runs recorded"; exit 1; }
+    echo "### $last"
+    for f in run.log pre.txt post.txt journal.log; do
+        [ -f "$last$f" ] && { echo "== $f =="; cat "$last$f"; }
+    done
+    ;;
+*)
+    sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+    exit 2
+    ;;
+esac
