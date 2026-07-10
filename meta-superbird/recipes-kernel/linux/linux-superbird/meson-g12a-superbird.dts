@@ -299,19 +299,25 @@
 	vqmmc-supply = <&flash_1v8>;
 };
 
-/* USB: only the peripheral-side path (DWC2 via usb2_phy1) is needed for our
- * dev-iteration gadget. dr_mode = "peripheral" makes the top-level controller
- * route to DWC2 and skip DWC3 host-controller setup. Phy-supply points at
- * main_3v3 - G12A USB2 phy driver just enables its supply regulator on probe,
- * and the Superbird USB-C port takes VBUS from the host, so we don't need a
- * separate vbus-supply here. */
+/* USB: dual-role. dr_mode = "otg" (the meson-g12-common.dtsi default; the
+ * glue node already carries the OTG interrupt) keeps boot behavior identical
+ * to "peripheral" - the port comes up as the DWC2 gadget - but also builds the
+ * DWC3/xHCI host path and registers a usb_role_switch with userspace control,
+ * so the role can be flipped live at /sys/class/usb_role/... to host USB
+ * devices (pico-usb-wifi CDC-NCM bridge et al). The board wires no ID/CC
+ * signals, so that switch is the only role authority; nothing flips it but
+ * software. Phy-supply points at main_3v3 - G12A USB2 phy driver just enables
+ * its supply regulator on probe. VBUS: taken from the attached host in device
+ * role; in host role an external harness must supply it (no vbus-supply here -
+ * this board's SoC does not gate a 5V source we trust yet; GPIOH_6 is a
+ * candidate to try later). */
 &usb2_phy1 {
 	phy-supply = <&main_3v3>;
 };
 
 &usb {
 	status = "okay";
-	dr_mode = "peripheral";
+	dr_mode = "otg";
 };
 
 /* DWC2 peripheral-side FIFO layout. G12A reserves 712 dwords of dedicated
