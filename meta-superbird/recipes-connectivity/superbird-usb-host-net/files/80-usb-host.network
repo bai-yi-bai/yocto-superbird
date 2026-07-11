@@ -1,11 +1,12 @@
 # Host-side USB network adapters (pico-usb-wifi CDC-NCM bridge, USB ethernet
-# dongles). The gadget-side interface is uncm* (see superbird-usb-gadget) and
-# stays out of this match; host-side usbnet interfaces come up as usb* or,
-# under MAC/path naming policies, en*. Plain DHCP client - the pico bridges at
-# L2 onto the real LAN, so a stale static address would only mask failures
-# (lesson carried over from the 4.9-era deskthing-net design notes).
+# dongles, USB Wi-Fi via wpa_supplicant). The gadget-side interface is uncm*
+# (see superbird-usb-gadget) and stays out of this match; host-side interfaces
+# come up as usb*/eth* or, under MAC/path naming policies, en*/wl*. Plain DHCP
+# client - the pico bridges at L2 onto the real LAN, so a stale static address
+# would only mask failures (lesson carried over from the 4.9-era deskthing-net
+# design notes).
 [Match]
-Name=usb* en* eth*
+Name=usb* en* eth* wl*
 
 [Network]
 DHCP=yes

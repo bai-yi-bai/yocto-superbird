@@ -13,16 +13,29 @@
 #                                        after N seconds (the no-reboot safety
 #                                        line that restores gadget SSH)
 #   usb-role-test to-device              switch back to the gadget
+#   usb-role-test cancel-revert          keep the current role: stop any pending
+#                                        scheduled revert
+#   usb-role-test set-boot-role <host|device|clear>
+#                                        persist a role to apply on every boot
+#                                        (survives power loss - a deployed unit
+#                                        set to host reconnects unattended)
 #   usb-role-test status                 one-shot state dump to stdout
 #   usb-role-test report                 print the latest run's summary + logs
 set -u
 
 LOGROOT=/var/lib/usb-role-test
+BOOT_ROLE_FILE=$LOGROOT/boot-role
 
 role_switch_dir() {
     # exactly one switch on this board (the g12a glue); glob keeps us honest
     set -- /sys/class/usb_role/*/
     [ -d "${1:-/nonexistent}" ] && printf '%s' "$1"
+}
+
+# BusyBox ip has no `-brief`; fall back to oneline format which both provide.
+ip_overview() {
+    ip -brief addr 2>/dev/null && return
+    ip -o addr 2>/dev/null
 }
 
 snapshot() { # snapshot <outfile> - full USB/net state, timestamped
@@ -36,8 +49,9 @@ snapshot() { # snapshot <outfile> - full USB/net state, timestamped
         echo "--- xhci ---"
         ls /sys/bus/platform/drivers/xhci-hcd/ 2>/dev/null || true
         echo "--- net ---"
-        ip -brief link 2>/dev/null
-        ip -brief addr 2>/dev/null
+        ip_overview
+        echo "--- networkd ---"
+        networkctl --no-pager 2>/dev/null || true
     } >>"$1" 2>&1
     sync
 }
@@ -58,7 +72,7 @@ do_switch() { # do_switch <host|device> <logdir>
         {
             echo "--- poll $i ---"
             echo "role: $(cat "${d}role")"
-            ip -brief link | grep -vE '^(lo|uncm)' || true
+            ip_overview | grep -vE '(^| )(lo|uncm)' || true
         } >>"$dir/run.log"
         sync
         sleep 1
@@ -79,10 +93,13 @@ to-host|to-device)
     target=${cmd#to-}
     if [ "$revert" -gt 0 ]; then
         # schedule the runtime switch back BEFORE switching away - the safety
-        # line does not depend on anything that happens after the role write
+        # line does not depend on anything that happens after the role write.
+        # AccuracySec=1s: transient timers default to 1min slack, which made
+        # the first validation's revert land ~43s late.
         systemd-run --collect --unit "usb-role-revert-$ts" --on-active="${revert}s" \
+            --timer-property=AccuracySec=1s \
             /usr/bin/usb-role-test "to-$( [ "$target" = host ] && echo device || echo host )" >/dev/null 2>&1
-        echo "revert to $( [ "$target" = host ] && echo device || echo host ) scheduled in ${revert}s" | tee "$dir/run.log"
+        echo "revert to $( [ "$target" = host ] && echo device || echo host ) scheduled in ${revert}s (usb-role-test cancel-revert to keep)" | tee "$dir/run.log"
     fi
     # detach the actual run from this (soon to die) session
     systemd-run --collect --unit "usb-role-run-$ts" \
@@ -92,6 +109,41 @@ to-host|to-device)
 _run)
     do_switch "$2" "$3"
     ;;
+cancel-revert)
+    found=0
+    for t in $(systemctl list-units --plain --no-legend 'usb-role-revert-*.timer' 2>/dev/null | awk '{print $1}'); do
+        systemctl stop "$t" >/dev/null 2>&1 && echo "cancelled $t" && found=1
+    done
+    [ "$found" = 1 ] || echo "no pending revert"
+    ;;
+set-boot-role)
+    case "${2:-}" in
+    host|device)
+        mkdir -p "$LOGROOT"
+        printf '%s\n' "$2" >"$BOOT_ROLE_FILE"; sync
+        echo "boot role set to '$2' (usb-boot-role.service applies it on every boot)"
+        ;;
+    clear)
+        rm -f "$BOOT_ROLE_FILE"; sync
+        echo "boot role cleared (kernel default: device)"
+        ;;
+    *)
+        echo "usage: usb-role-test set-boot-role <host|device|clear>" >&2; exit 2
+        ;;
+    esac
+    ;;
+apply-boot-role)
+    # invoked by usb-boot-role.service; deliberately quiet no-ops when unset
+    [ -f "$BOOT_ROLE_FILE" ] || exit 0
+    role=$(head -n1 "$BOOT_ROLE_FILE" | tr -d '[:space:]')
+    case "$role" in
+    host|device) ;;
+    *) echo "ignoring invalid boot-role '$role'" >&2; exit 0 ;;
+    esac
+    d=$(role_switch_dir) || exit 0
+    echo "applying persisted boot role '$role'"
+    echo "$role" >"${d}role"
+    ;;
 status)
     snapshot /dev/stdout
     ;;
@@ -100,11 +152,11 @@ report)
     [ -n "${last:-}" ] || { echo "no runs recorded"; exit 1; }
     echo "### $last"
     for f in run.log pre.txt post.txt journal.log; do
-        [ -f "$last$f" ] && { echo "== $f =="; cat "$last$f"; }
+        [ -f "$last$f" ] && { echo "## $f"; cat "$last$f"; }
     done
     ;;
 *)
-    sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

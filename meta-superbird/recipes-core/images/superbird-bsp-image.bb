@@ -21,9 +21,12 @@ IMAGE_INSTALL = " \
     packagegroup-superbird-runtime \
     superbird-usb-host-net \
     usb-role-test \
+    wpa-supplicant \
+    linux-firmware-rtl8188 \
+    wireless-regdb-static \
 "
 
-BAD_RECOMMENDATIONS += "kernel-modules udev-hwdb wpa-supplicant wireless-regdb wireless-regdb-static weston-init"
+BAD_RECOMMENDATIONS += "kernel-modules udev-hwdb wireless-regdb weston-init"
 
 # standalone squashfs so root_a can be flashed alone during bring-up.
 IMAGE_FSTYPES = "wic squashfs"

@@ -1,0 +1,16 @@
+# Applies the persisted USB role (usb-role-test set-boot-role) after /var
+# mounts. Without this, a deployed host-mode unit that loses power reboots
+# into device role and stays offline until physically fetched - gadget SSH
+# needs a PC on the cable. No flag file = clean no-op (kernel default: device).
+[Unit]
+Description=Apply persisted USB role from /var/lib/usb-role-test/boot-role
+ConditionPathExists=/var/lib/usb-role-test/boot-role
+RequiresMountsFor=/var
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/usb-role-test apply-boot-role
+
+[Install]
+WantedBy=multi-user.target
